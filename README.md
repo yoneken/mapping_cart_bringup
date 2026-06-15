@@ -90,6 +90,12 @@ ros2 launch mapping_cart_bringup vlp16_glim.launch.py \
 | `dump_path` | `/tmp/glim_vlp16_3dm_gx5_25` | GLIM終了時の保存先 |
 | `record_bag` | `false` | `true` にすると、GLIMを動かしながら再実験用rosbagを保存します |
 | `bag_path` | `/tmp/vlp16_imu_bag` | `record_bag:=true` のときのrosbag保存先 |
+| `enable_octomap` | `false` | `true` にすると、GLIMのTFと `/velodyne_points` を使ってOctoMapと2D投影占有格子地図を作成し、launch終了時に `/projected_map` を保存します |
+| `octomap_resolution` | `0.10` | OctoMapと2D投影地図の解像度 [m/cell]。細かくすると重くなります |
+| `octomap_max_range` | `20.0` | OctoMapへ積む点群の最大距離 [m] |
+| `octomap_occupancy_min_z` | `0.06` | 2D投影占有格子地図に使うoccupied voxelの最小高さ [m] |
+| `octomap_occupancy_max_z` | `0.12` | 2D投影占有格子地図に使うoccupied voxelの最大高さ [m] |
+| `projected_map_save_path` | `/tmp/glim_projected_map` | 保存するAMCL用地図のパス。拡張子なしで指定すると `.yaml` と画像が作成されます |
 | `debug` | `false` | デバッグログ出力 |
 
 例: LiDARのIPやIMUポートを指定して起動する場合。
@@ -112,6 +118,35 @@ ros2 launch mapping_cart_bringup vlp16_3dm_gx5_25_glim.launch.py \
 ```
 
 このオプションで保存するtopicは `/velodyne_points`、`/imu/data`、`/tf_static` です。後でGLIMをやり直す入力として必要なセンサデータと固定TFだけを保存し、GLIMが出力する動的な `/tf` は記録しません。
+
+GLIMで自己位置推定しながら、AMCL用の元データになる2D投影占有格子地図をリアルタイム確認したい場合は `enable_octomap:=true` を指定します。launchを止めるときに `map_saver_cli` が自動で起動し、`/projected_map` も保存されます。
+
+```bash
+ros2 launch mapping_cart_bringup vlp16_3dm_gx5_25_glim.launch.py \
+  dump_path:=$HOME/glim_maps/$(date +%Y%m%d_%H%M%S)_vlp16_imu \
+  enable_octomap:=true
+```
+
+AMCL用の `map.yaml` と画像の保存先を指定したい場合は、保存先ディレクトリを作ってから `projected_map_save_path` を指定します。
+
+```bash
+mkdir -p $HOME/maps
+
+ros2 launch mapping_cart_bringup vlp16_3dm_gx5_25_glim.launch.py \
+  dump_path:=$HOME/glim_maps/$(date +%Y%m%d_%H%M%S)_vlp16_imu \
+  enable_octomap:=true \
+  projected_map_save_path:=$HOME/maps/$(date +%Y%m%d_%H%M%S)_glim_projected_map
+```
+
+終了時保存には `nav2_map_server` の `map_saver_cli` を使います。未導入の場合は以下を追加してください。
+
+```bash
+sudo apt install ros-humble-nav2-map-server
+```
+
+RViz2ではFixed Frameを `map` にし、Map表示で `/projected_map` を選ぶと、`octomap_server` が作成している2D投影占有格子地図を確認できます。3D側を確認したい場合はMarkerArrayの `/occupied_cells_vis_array` も表示できます。
+
+OctoMapはSLAMではなく、GLIMが出しているTFを使って `/velodyne_points` を地図座標へ積みます。2D SLAMのscan matchingやpose graphは動かないため、`slam_toolbox` よりは今回の用途に合います。ただし3D octreeを更新する分のCPU/メモリ負荷は増えます。重い場合は `octomap_resolution:=0.20`、`octomap_max_range:=10.0` のように粗く・短くしてください。
 
 VLP-16本体のReturn ModeはSingle Return、通常はLast Returnに設定してください。この設定ではVLP-16のdata packet rateが約754 packets/sになり、ROS 2 Humbleの `velodyne_driver` が想定しているVLP16 packet rateと合います。600rpm、`lidar_cut_angle:=0.0` の組み合わせでは、固定方位角境界で切られた約10Hzの `/velodyne_points` になります。
 
@@ -226,6 +261,27 @@ ros2 launch mapping_cart_bringup replay_vlp16_3dm_gx5_25_bag_glim.launch.py \
   dump_path:=$HOME/glim_maps/$(date +%Y%m%d_%H%M%S)_bag_replay
 ```
 
+bag再生時にもOctoMapの2D投影占有格子地図を確認したい場合は、同じlaunchに `enable_octomap:=true` を付けます。
+
+```bash
+ros2 launch mapping_cart_bringup replay_vlp16_3dm_gx5_25_bag_glim.launch.py \
+  bag_path:=$HOME/rosbags/20260615_032200_vlp16_imu \
+  dump_path:=$HOME/glim_maps/$(date +%Y%m%d_%H%M%S)_bag_replay \
+  enable_octomap:=true
+```
+
+bag再生で作った `/projected_map` も、launch終了時に自動保存できます。保存先を変えたい場合は `projected_map_save_path` を指定します。
+
+```bash
+mkdir -p $HOME/maps
+
+ros2 launch mapping_cart_bringup replay_vlp16_3dm_gx5_25_bag_glim.launch.py \
+  bag_path:=$HOME/rosbags/20260615_032200_vlp16_imu \
+  dump_path:=$HOME/glim_maps/$(date +%Y%m%d_%H%M%S)_bag_replay \
+  enable_octomap:=true \
+  projected_map_save_path:=$HOME/maps/$(date +%Y%m%d_%H%M%S)_bag_projected_map
+```
+
 再生速度を落としてCPU負荷を下げたい場合は `bag_rate` を指定します。
 
 ```bash
@@ -236,6 +292,29 @@ ros2 launch mapping_cart_bringup replay_vlp16_3dm_gx5_25_bag_glim.launch.py \
 ```
 
 この再生launchでは、GLIMが読むtopic名は実機時と同じ `/velodyne_points` と `/imu/data` です。cropbox、`T_lidar_imu`、IMU時刻補正、odometry設定などを変更したら、再ビルドまたは設定ファイルの反映後に同じbagを再生して結果を比較してください。
+
+### OctoMapから2D占有格子地図を確認・保存する
+
+`enable_octomap:=true` のときは、`octomap_server` が `/velodyne_points` を `cloud_in` として購読し、GLIMのTFで `map` frameへ変換してOctoMapを更新します。2DロボットのAMCL用に確認する地図は `/projected_map` です。
+
+```bash
+ros2 topic list | grep -E 'projected_map|octomap|occupied_cells'
+ros2 topic echo --once /projected_map/info
+```
+
+AMCL用の `map.yaml` と画像へ保存する場合は、`nav2_map_server` の `map_saver_cli` を使います。
+
+```bash
+mkdir -p $HOME/maps
+
+ros2 run nav2_map_server map_saver_cli \
+  -t /projected_map \
+  -f $HOME/maps/glim_projected_map
+```
+
+launch終了時の自動保存を使う場合は、`Ctrl+C` を押す前にRViz2や `ros2 topic echo --once /projected_map/info` で `/projected_map` が更新されていることを確認してください。保存先ディレクトリは `map_saver_cli` 起動前に作っておく必要があります。
+
+`/projected_map` は3D voxelを高さ方向に投影した地図です。2D LiDARロボットのAMCLで使う場合は、そのロボットが実際に見える障害物に近くなるよう、`octomap_occupancy_min_z` と `octomap_occupancy_max_z` を調整してください。床や台車が障害物として出すぎる場合は `octomap_occupancy_min_z` を上げ、机や棚を拾いたい場合は `octomap_occupancy_max_z` を上げます。
 
 ## LiDARとIMUの時刻同期
 
